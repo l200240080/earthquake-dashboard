@@ -1,6 +1,9 @@
+
 import streamlit as st
 import pandas as pd
 import plotly.express as px
+import os
+from sqlalchemy import create_engine, text
 
 # =========================
 # KONFIGURASI DASHBOARD
@@ -16,28 +19,23 @@ st.set_page_config(
 # KONEKSI SUPABASE
 # =========================
 
-from sqlalchemy import create_engine, text
-from sqlalchemy.engine import URL
-
 @st.cache_resource
 def get_engine():
+    # Ambil URL dari Streamlit Secrets atau environment variable
+    try:
+        db_url = st.secrets.get("SUPABASE_DB_URL")
+    except Exception:
+        db_url = None
 
-    cfg = st.secrets["supabase"]
+    if not db_url:
+        db_url = os.getenv("SUPABASE_DB_URL")
 
-    connection_url = URL.create(
-        drivername="postgresql+psycopg2",
-        username=cfg["user"],
-        password=cfg["password"],
-        host=cfg["host"],
-        port=int(cfg["port"]),
-        database=cfg["database"],
-        query={"sslmode": "require"}
-    )
+    if not db_url:
+        raise ValueError(
+            "SUPABASE_DB_URL belum dikonfigurasi."
+        )
 
-    return create_engine(
-        connection_url,
-        pool_pre_ping=True
-    )
+    return create_engine(db_url, pool_pre_ping=True)
 
 
 # =========================
@@ -47,51 +45,45 @@ def get_engine():
 @st.cache_data(ttl=300)
 def load_data():
 
-    query = """
+    engine = get_engine()
+
+    query = text("""
         SELECT
             event_id,
-            event_time_utc,
+            event_time_utc AS datetime,
             magnitude AS mag,
             depth_km,
             latitude,
             longitude,
             place,
-            region AS location_region,
-            event_type
-        FROM fact_earthquake
+            event_type,
+            region AS location_region
+        FROM public.fact_earthquake
         ORDER BY event_time_utc DESC
-    """
+    """)
 
-    engine = get_engine()
+    with engine.connect() as conn:
+        df = pd.read_sql_query(query, conn)
 
-    with engine.connect() as connection:
-        df = pd.read_sql_query(
-            text(query),
-            connection
-        )
+    if df.empty:
+        return df
 
-    # Normalisasi tipe data
-    df["mag"] = pd.to_numeric(
-        df["mag"], errors="coerce"
-    )
+    # Konversi tipe data numerik
+    numeric_columns = [
+        "mag",
+        "depth_km",
+        "latitude",
+        "longitude"
+    ]
 
-    df["depth_km"] = pd.to_numeric(
-        df["depth_km"], errors="coerce"
-    )
+    for col in numeric_columns:
+        df[col] = pd.to_numeric(df[col], errors="coerce")
 
-    df["latitude"] = pd.to_numeric(
-        df["latitude"], errors="coerce"
-    )
-
-    df["longitude"] = pd.to_numeric(
-        df["longitude"], errors="coerce"
-    )
-
-    # Konversi waktu UTC
+    # Konversi waktu
     df["datetime"] = pd.to_datetime(
-        df["event_time_utc"],
-        utc=True,
-        errors="coerce"
+        df["datetime"],
+        errors="coerce",
+        utc=True
     )
 
     df["date"] = df["datetime"].dt.date
@@ -106,16 +98,14 @@ def load_data():
 try:
     df = load_data()
 
-    if df.empty:
-        st.warning(
-            "Tabel fact_earthquake belum memiliki data."
-        )
-        st.stop()
-
 except Exception as e:
-    st.error("Gagal mengambil data dari Supabase.")
-    st.exception(e)
+    st.error(f"Gagal mengambil data dari Supabase: {e}")
     st.stop()
+
+if df.empty:
+    st.warning("Belum ada data gempa di tabel fact_earthquake.")
+    st.stop()
+
 
 # =========================
 # JUDUL DASHBOARD
@@ -128,7 +118,10 @@ st.write(
     "data kejadian gempa bumi berdasarkan dataset USGS."
 )
 
+st.caption("Sumber data: Supabase PostgreSQL")
+
 st.divider()
+
 
 # =========================
 # SIDEBAR FILTER
@@ -149,12 +142,15 @@ selected_events = st.sidebar.multiselect(
 min_mag = float(df["mag"].min())
 max_mag = float(df["mag"].max())
 
-mag_range = st.sidebar.slider(
-    "Rentang Magnitudo",
-    min_value=min_mag,
-    max_value=max_mag,
-    value=(min_mag, max_mag)
-)
+if min_mag == max_mag:
+    mag_range = (min_mag, max_mag)
+else:
+    mag_range = st.sidebar.slider(
+        "Rentang Magnitudo",
+        min_value=min_mag,
+        max_value=max_mag,
+        value=(min_mag, max_mag)
+    )
 
 start_date = st.sidebar.date_input(
     "Tanggal Mulai",
@@ -176,6 +172,7 @@ selected_regions = st.sidebar.multiselect(
     default=[]
 )
 
+
 # =========================
 # FILTER DATA
 # =========================
@@ -192,6 +189,7 @@ if selected_regions:
         filtered["location_region"].isin(selected_regions)
     ]
 
+
 # =========================
 # STATISTIK
 # =========================
@@ -201,11 +199,8 @@ st.subheader("Ringkasan Statistik")
 col1, col2, col3, col4 = st.columns(4)
 
 total_events = len(filtered)
-
 average_mag = filtered["mag"].mean()
-
 max_magnitude = filtered["mag"].max()
-
 average_depth = filtered["depth_km"].mean()
 
 col1.metric("Total Kejadian", f"{total_events:,}")
@@ -227,12 +222,15 @@ col4.metric(
 
 st.divider()
 
+
 # =========================
 # GRAFIK
 # =========================
 
 if filtered.empty:
+
     st.warning("Tidak ada data yang sesuai dengan filter.")
+
 else:
 
     st.subheader("Analisis Kejadian")
@@ -240,17 +238,22 @@ else:
     col1, col2 = st.columns(2)
 
     with col1:
+
         fig_mag = px.histogram(
             filtered.dropna(subset=["mag"]),
             x="mag",
             nbins=20,
             title="Distribusi Magnitudo",
-            labels={"mag": "Magnitudo", "count": "Jumlah Kejadian"}
+            labels={
+                "mag": "Magnitudo",
+                "count": "Jumlah Kejadian"
+            }
         )
 
         st.plotly_chart(fig_mag, use_container_width=True)
 
     with col2:
+
         daily = (
             filtered.groupby("date")
             .size()
@@ -278,6 +281,7 @@ else:
     col3, col4 = st.columns(2)
 
     with col3:
+
         fig_depth = px.scatter(
             filtered.dropna(subset=["mag", "depth_km"]),
             x="mag",
@@ -293,6 +297,7 @@ else:
         st.plotly_chart(fig_depth, use_container_width=True)
 
     with col4:
+
         region_data = (
             filtered["location_region"]
             .fillna("Tidak diketahui")
@@ -311,7 +316,9 @@ else:
             title="10 Wilayah dengan Kejadian Terbanyak"
         )
 
-        fig_region.update_layout(yaxis={"categoryorder": "total ascending"})
+        fig_region.update_layout(
+            yaxis={"categoryorder": "total ascending"}
+        )
 
         st.plotly_chart(fig_region, use_container_width=True)
 
@@ -338,7 +345,11 @@ else:
             color="mag",
             size="ukuran",
             hover_name="place",
-            hover_data=["mag", "depth_km", "event_type"],
+            hover_data=[
+                "mag",
+                "depth_km",
+                "event_type"
+            ],
             color_continuous_scale="Turbo",
             size_max=12,
             zoom=1,
@@ -376,6 +387,10 @@ else:
         hide_index=True
     )
 
+    # =========================
+    # DOWNLOAD CSV
+    # =========================
+
     csv = filtered.to_csv(index=False).encode("utf-8")
 
     st.download_button(
@@ -385,4 +400,4 @@ else:
         mime="text/csv"
     )
 
-st.caption("Data sumber: USGS Earthquake Catalog")
+st.caption("Data sumber: USGS Earthquake Catalog melalui Supabase")
