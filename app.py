@@ -29,14 +29,16 @@ def get_engine():
         username=cfg["user"],
         password=cfg["password"],
         host=cfg["host"],
-        port=cfg["port"],
-        database=cfg["database"]
+        port=int(cfg["port"]),
+        database=cfg["database"],
+        query={"sslmode": "require"}
     )
 
     return create_engine(
         connection_url,
         pool_pre_ping=True
     )
+
 
 # =========================
 # MEMBACA DATA SUPABASE
