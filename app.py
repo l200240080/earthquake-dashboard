@@ -21,23 +21,46 @@ st.set_page_config(
 
 @st.cache_resource
 def get_engine():
-    # Ambil URL dari Streamlit Secrets atau environment variable
+    from sqlalchemy.engine import URL
+
+    # Pilihan 1: Menggunakan SUPABASE_DB_URL
     try:
         db_url = st.secrets.get("SUPABASE_DB_URL")
     except Exception:
         db_url = None
 
-    if not db_url:
-        db_url = os.getenv("SUPABASE_DB_URL")
-
-    if not db_url:
-        raise ValueError(
-            "SUPABASE_DB_URL belum dikonfigurasi."
+    if db_url:
+        return create_engine(
+            db_url,
+            pool_pre_ping=True,
+            pool_recycle=300,
+            connect_args={"connect_timeout": 15}
         )
 
-    return create_engine(db_url, pool_pre_ping=True)
+    # Pilihan 2: Menggunakan konfigurasi [supabase]
+    try:
+        cfg = st.secrets["supabase"]
 
+        connection_url = URL.create(
+            drivername="postgresql+psycopg2",
+            username=cfg["user"],
+            password=cfg["password"],
+            host=cfg["host"],
+            port=int(cfg.get("port", 5432)),
+            database=cfg.get("database", "postgres")
+        )
 
+        return create_engine(
+            connection_url,
+            pool_pre_ping=True,
+            pool_recycle=300,
+            connect_args={"connect_timeout": 15}
+        )
+
+    except Exception as e:
+        raise ValueError(
+            f"Konfigurasi Supabase tidak ditemukan atau tidak valid: {e}"
+        )
 # =========================
 # MEMBACA DATA SUPABASE
 # =========================
