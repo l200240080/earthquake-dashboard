@@ -8,7 +8,7 @@ import plotly.express as px
 # =========================
 
 st.set_page_config(
-    page_title="Earthquake Dashboard",
+    page_title="Earthquake Analytics Dashboard",
     page_icon="🌍",
     layout="wide"
 )
