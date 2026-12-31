@@ -13,29 +13,95 @@ st.set_page_config(
 )
 
 # =========================
-# MEMBACA DATA
+# KONEKSI SUPABASE
 # =========================
 
-@st.cache_data
+from sqlalchemy import create_engine, text
+
+@st.cache_resource
+def get_engine():
+    return create_engine(
+        st.secrets["SUPABASE_DB_URL"],
+        pool_pre_ping=True
+    )
+
+
+# =========================
+# MEMBACA DATA SUPABASE
+# =========================
+
+@st.cache_data(ttl=300)
 def load_data():
-    df = pd.read_csv("earthquake_data.csv")
 
-    df["mag"] = pd.to_numeric(df["mag"], errors="coerce")
-    df["depth_km"] = pd.to_numeric(df["depth_km"], errors="coerce")
-    df["latitude"] = pd.to_numeric(df["latitude"], errors="coerce")
-    df["longitude"] = pd.to_numeric(df["longitude"], errors="coerce")
+    query = """
+        SELECT
+            event_id,
+            event_time_utc,
+            magnitude AS mag,
+            depth_km,
+            latitude,
+            longitude,
+            place,
+            region AS location_region,
+            event_type
+        FROM fact_earthquake
+        ORDER BY event_time_utc DESC
+    """
 
+    engine = get_engine()
+
+    with engine.connect() as connection:
+        df = pd.read_sql_query(
+            text(query),
+            connection
+        )
+
+    # Normalisasi tipe data
+    df["mag"] = pd.to_numeric(
+        df["mag"], errors="coerce"
+    )
+
+    df["depth_km"] = pd.to_numeric(
+        df["depth_km"], errors="coerce"
+    )
+
+    df["latitude"] = pd.to_numeric(
+        df["latitude"], errors="coerce"
+    )
+
+    df["longitude"] = pd.to_numeric(
+        df["longitude"], errors="coerce"
+    )
+
+    # Konversi waktu UTC
     df["datetime"] = pd.to_datetime(
-        df["time_ms"],
-        unit="ms",
-        utc=True
+        df["event_time_utc"],
+        utc=True,
+        errors="coerce"
     )
 
     df["date"] = df["datetime"].dt.date
 
     return df
 
-df = load_data()
+
+# =========================
+# LOAD DATA
+# =========================
+
+try:
+    df = load_data()
+
+    if df.empty:
+        st.warning(
+            "Tabel fact_earthquake belum memiliki data."
+        )
+        st.stop()
+
+except Exception as e:
+    st.error("Gagal mengambil data dari Supabase.")
+    st.exception(e)
+    st.stop()
 
 # =========================
 # JUDUL DASHBOARD
