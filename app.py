@@ -17,14 +17,26 @@ st.set_page_config(
 # =========================
 
 from sqlalchemy import create_engine, text
+from sqlalchemy.engine import URL
 
 @st.cache_resource
 def get_engine():
-    return create_engine(
-        st.secrets["SUPABASE_DB_URL"],
-        pool_pre_ping=True
+
+    cfg = st.secrets["supabase"]
+
+    connection_url = URL.create(
+        drivername="postgresql+psycopg2",
+        username=cfg["user"],
+        password=cfg["password"],
+        host=cfg["host"],
+        port=cfg["port"],
+        database=cfg["database"]
     )
 
+    return create_engine(
+        connection_url,
+        pool_pre_ping=True
+    )
 
 # =========================
 # MEMBACA DATA SUPABASE
